@@ -1,10 +1,5 @@
-import {
-  ShaderFitOptions,
-  ShaderMount,
-  getShaderColorFromString,
-  staticMeshGradientFragmentShader,
-} from "@paper-design/shaders";
-import { buildSpots, type FieldSettings, type PaletteColor } from "./field";
+import { createLayout, renderGradientFrame } from "../components/MorphGradient";
+import { FIELD_MIXING, buildSpots, type FieldSettings, type PaletteColor } from "./field";
 import { MAX_EXPORT_PIXELS } from "./output";
 
 type ExportOptions = {
@@ -13,10 +8,6 @@ type ExportOptions = {
   width: number;
   height: number;
 };
-
-const WAVE_X_SHIFT = 0.6;
-const WAVE_Y_SHIFT = 0.21;
-const MIXING = 0.75;
 
 function grainDataUri({
   size,
@@ -66,30 +57,6 @@ function fillWithImage(
   ctx.fillRect(0, 0, width, height);
 }
 
-function waitForShader(mount: ShaderMount, width: number, height: number) {
-  return new Promise<void>((resolve) => {
-    const started = performance.now();
-
-    const check = () => {
-      const canvas = mount.canvasElement;
-      const ready =
-        canvas &&
-        canvas.width > 0 &&
-        canvas.height > 0 &&
-        Math.abs(canvas.width - width) <= 1 &&
-        Math.abs(canvas.height - height) <= 1;
-
-      if (ready || performance.now() - started > 4000) {
-        resolve();
-        return;
-      }
-      requestAnimationFrame(check);
-    };
-
-    requestAnimationFrame(check);
-  });
-}
-
 function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
@@ -111,118 +78,84 @@ export async function exportFieldPng({ colors, settings, width, height }: Export
   const blur = settings.blur * textureScale;
   const pad = Math.ceil(Math.max(12, blur * 2 + 8));
 
-  const mountElement = document.createElement("div");
-  mountElement.style.cssText = [
-    "position:fixed",
-    "left:-100000px",
-    "top:0",
-    `width:${outputWidth + pad * 2}px`,
-    `height:${outputHeight + pad * 2}px`,
-    "pointer-events:none",
-  ].join(";");
-  document.body.appendChild(mountElement);
-
   const spots = buildSpots(colors);
-  const uniforms = {
-    u_colors: spots.map(getShaderColorFromString),
-    u_colorsCount: spots.length,
-    u_positions: settings.positions,
-    u_waveX: settings.distortion,
-    u_waveXShift: WAVE_X_SHIFT,
-    u_waveY: settings.swirl,
-    u_waveYShift: WAVE_Y_SHIFT,
-    u_mixing: MIXING,
-    u_grainMixer: 0,
-    u_grainOverlay: 0,
-    u_fit: ShaderFitOptions.cover,
-    u_rotation: 0,
-    u_scale: settings.spread,
-    u_offsetX: 0,
-    u_offsetY: 0,
-    u_originX: 0.5,
-    u_originY: 0.5,
-    u_worldWidth: 0,
-    u_worldHeight: 0,
-  };
 
-  let mount: ShaderMount | null = null;
+  // Render the same shader the preview uses, at full output resolution.
+  const field = document.createElement("canvas");
+  field.width = outputWidth + pad * 2;
+  field.height = outputHeight + pad * 2;
 
-  try {
-    mount = new ShaderMount(
-      mountElement,
-      staticMeshGradientFragmentShader,
-      uniforms,
-      { preserveDrawingBuffer: true },
-      0,
-      0,
-      1,
-      (outputWidth + pad * 2) * (outputHeight + pad * 2),
-    );
+  const rendered = renderGradientFrame(field, {
+    colors: spots,
+    layout: createLayout(settings.positions, spots.length),
+    scale: settings.spread,
+    warp: settings.distortion,
+    swirl: settings.swirl,
+    mixing: FIELD_MIXING,
+  });
 
-    await waitForShader(mount, outputWidth + pad * 2, outputHeight + pad * 2);
-
-    const out = document.createElement("canvas");
-    out.width = outputWidth;
-    out.height = outputHeight;
-    const ctx = out.getContext("2d");
-    if (!ctx) throw new Error("Could not create the export canvas.");
-
-    ctx.filter = `blur(${blur}px) contrast(1.2)`;
-    ctx.drawImage(mount.canvasElement, -pad, -pad, outputWidth + pad * 2, outputHeight + pad * 2);
-    ctx.filter = "none";
-
-    const tileA = Math.max(1, Math.round(260 * textureScale));
-    const tileB = Math.max(1, Math.round(520 * textureScale));
-    const [grainA, grainB] = await Promise.all([
-      loadImage(
-        grainDataUri({
-          size: tileA,
-          frequency: 0.9,
-          octaves: 4,
-          seed: 3,
-          slope: 2.6,
-          intercept: -0.8,
-        }),
-      ),
-      loadImage(
-        grainDataUri({
-          size: tileB,
-          frequency: 0.35,
-          octaves: 3,
-          seed: 9,
-          slope: 2,
-          intercept: -0.5,
-        }),
-      ),
-    ]);
-
-    if (settings.grain > 0) {
-      const grainLayer = document.createElement("canvas");
-      grainLayer.width = outputWidth;
-      grainLayer.height = outputHeight;
-      const grainCtx = grainLayer.getContext("2d");
-      if (!grainCtx) throw new Error("Could not create the grain layer.");
-      fillWithImage(grainCtx, grainA, tileA, outputWidth, outputHeight);
-      fillWithImage(grainCtx, grainB, tileB, outputWidth, outputHeight);
-
-      ctx.save();
-      ctx.globalCompositeOperation = "overlay";
-      ctx.globalAlpha = settings.grain;
-      ctx.drawImage(grainLayer, 0, 0);
-      ctx.restore();
-    }
-
-    const blob = await canvasToBlob(out);
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `field-${outputWidth}x${outputHeight}.png`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  } finally {
-    mount?.dispose();
-    mountElement.remove();
+  if (!rendered) {
+    throw new Error("Could not render the gradient. WebGL is unavailable in this browser.");
   }
+
+  const out = document.createElement("canvas");
+  out.width = outputWidth;
+  out.height = outputHeight;
+  const ctx = out.getContext("2d");
+  if (!ctx) throw new Error("Could not create the export canvas.");
+
+  ctx.filter = `blur(${blur}px) contrast(1.2)`;
+  ctx.drawImage(field, -pad, -pad, outputWidth + pad * 2, outputHeight + pad * 2);
+  ctx.filter = "none";
+
+  const tileA = Math.max(1, Math.round(260 * textureScale));
+  const tileB = Math.max(1, Math.round(520 * textureScale));
+  const [grainA, grainB] = await Promise.all([
+    loadImage(
+      grainDataUri({
+        size: tileA,
+        frequency: 0.9,
+        octaves: 4,
+        seed: 3,
+        slope: 2.6,
+        intercept: -0.8,
+      }),
+    ),
+    loadImage(
+      grainDataUri({
+        size: tileB,
+        frequency: 0.35,
+        octaves: 3,
+        seed: 9,
+        slope: 2,
+        intercept: -0.5,
+      }),
+    ),
+  ]);
+
+  if (settings.grain > 0) {
+    const grainLayer = document.createElement("canvas");
+    grainLayer.width = outputWidth;
+    grainLayer.height = outputHeight;
+    const grainCtx = grainLayer.getContext("2d");
+    if (!grainCtx) throw new Error("Could not create the grain layer.");
+    fillWithImage(grainCtx, grainA, tileA, outputWidth, outputHeight);
+    fillWithImage(grainCtx, grainB, tileB, outputWidth, outputHeight);
+
+    ctx.save();
+    ctx.globalCompositeOperation = "overlay";
+    ctx.globalAlpha = settings.grain;
+    ctx.drawImage(grainLayer, 0, 0);
+    ctx.restore();
+  }
+
+  const blob = await canvasToBlob(out);
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `field-${outputWidth}x${outputHeight}.png`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

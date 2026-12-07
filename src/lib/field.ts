@@ -8,7 +8,7 @@ export type FieldSettings = {
   distortion: number;
   swirl: number;
   grain: number;
-  /** Seed for the static spot layout. */
+  /** Seed for the static blob layout. */
   positions: number;
 };
 
@@ -36,6 +36,9 @@ export const BRAND_SETTINGS: FieldSettings = {
 
 export const MIN_COLORS = 2;
 export const MAX_COLORS = 8;
+
+/** Blend sharpness shared by the preview and the export. */
+export const FIELD_MIXING = 0.15;
 
 export function paletteKey(colors: PaletteColor[]) {
   return colors.map((color) => color.hex).join(",");

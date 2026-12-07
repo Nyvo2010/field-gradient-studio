@@ -9,6 +9,7 @@ import {
 } from "react";
 import ColorRow from "./components/ColorRow";
 import GradientField from "./components/GradientField";
+import { createLayoutSequence } from "./components/MorphGradient";
 import OutputBar from "./components/OutputBar";
 import Slider from "./components/Slider";
 import { exportFieldPng } from "./lib/export";
@@ -77,6 +78,10 @@ export default function App() {
 
   const modeLabel = isBrand ? "Brand field" : "Custom field";
   const spotCount = useMemo(() => buildSpots(palette).length, [palette]);
+  const layout = useMemo(
+    () => createLayoutSequence(settings.positions, spotCount)[0],
+    [settings.positions, spotCount],
+  );
   const pixels = useMemo(() => outputPixels(output), [output]);
   const textureScale = useMemo(
     () => Math.max(0.35, Math.min(pixels.width, pixels.height) / 1000),
@@ -363,7 +368,7 @@ export default function App() {
           <div className="stage__status">
             <span className="stage__mode">{modeLabel}</span>
             <span className="stage__meta">
-              {palette.length} colors · {spotCount} spots
+              {layout.shape} shape · {palette.length} colors · {spotCount} spots
             </span>
             <span className="stage__meta stage__meta--wide">
               grain {settings.grain.toFixed(2)} · texture ×{textureScale.toFixed(2)}
